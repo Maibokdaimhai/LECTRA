@@ -13,3 +13,10 @@ The original RED/GREEN runs below took place on 27 November 2026 ICT. The implem
 | Real browser regression | `node scripts/playwright.mjs test --config playwright.features.config.ts` on a14ee5f and a fresh PostgreSQL 17 database with synthetic accounts. 24 passed, 0 failed or skipped. TEST-F09-E01 submitted the filter UI, inspected the real API response and persisted survey ID, checked empty/clear behavior and saved a screenshot at both widths. Existing owner/student Closed-results and forbidden-access cases also passed. |
 
 No new persistence or change to result visibility for history filtering. AC-F09-03 and AC-F09-04 for metric compatibility and trends depend on the Sprint 2 provenance and privacy projection. AC-F09-05 controlled load and dedicated final accessibility evidence remain planned. No new release is claimed from these local results.
+
+## Comparable trends increment
+
+- RED a1f06c9. On a disposable PostgreSQL 17 database, the focused F-09 run passed both existing history tests. TEST-F09-I03/I04/I06 failed because the new trends endpoint returned 404.
+- GREEN. All 52 real API/database tests passed. The trends case covers an answer-weighted mean of 3.91 across 11 released answers in two lectures. It excludes an anonymous sparse lecture, an unversioned question, an open survey, a foreign owner's survey and dates outside the filtered period. Identified results and a different frozen scale are isolated. Guest, respondent, foreign Section and invalid query checks are included.
+- Four focused Chromium cases passed at 1280 and 360 CSS pixels. TEST-F09-E02/E03 exercises a saved Starter rating, a keyboard-operated trends query, invalid and empty periods, and horizontal overflow checks.
+- Typecheck and production build passed. TEST-F09-M01 controlled load and acceptance on the final deployed version are still open.

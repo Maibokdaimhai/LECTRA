@@ -129,9 +129,12 @@ export function parseAnswers(value: unknown, questions: StoredQuestion[]) {
     return answers.sort((a, b) => questions.find(q => q.id === a.questionId)!.position - questions.find(q => q.id === b.questionId)!.position);
 }
 export function mean(scores: number[]) {
-    if (!scores.length)
+    return ratingMean(scores.reduce((sum, score) => sum + score, 0), scores.length);
+}
+export function ratingMean(sum: number, count: number) {
+    if (!count)
         return null;
-    const cents = (BigInt(scores.reduce((a, b) => a + b, 0)) * 100n * 2n + BigInt(scores.length)) / (2n * BigInt(scores.length));
+    const cents = (BigInt(sum) * 200n + BigInt(count)) / (2n * BigInt(count));
     return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
 }
 

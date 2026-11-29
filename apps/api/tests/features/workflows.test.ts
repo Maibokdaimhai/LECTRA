@@ -1177,15 +1177,15 @@ it('TEST-F09-I03/I04/I06: pool visible compatible ratings only, by mode and owne
     const student = await login('respondent.11@example.test');
     const path = `/api/trends?courseId=${fixtureId(101)}&dateFrom=2026-11-01&dateTo=2026-11-05`;
     const fixtures = [
-        { title: 'Visible early', sequence: 7101, scores: [1, 1, 1, 5, 5, 5] },
-        { title: 'Visible later', sequence: 7102, scores: [5, 5, 5, 5, 5] },
-        { title: 'Suppressed sparse', sequence: 7103, scores: [4, 4, 5, 5, 5, 5] },
-        { title: 'Unversioned edit', sequence: 7104, scores: [1, 1, 1, 1, 1], unversioned: true },
-        { title: 'Different anchor', sequence: 7105, scores: [2, 2, 2, 2, 2], anchor: 'Different' },
-        { title: 'Identified separate', sequence: 7106, scores: [2], identified: true },
-        { title: 'Open ignored', sequence: 7107, scores: [5, 5, 5, 5, 5], open: true },
-        { title: 'Foreign ignored', sequence: 7108, scores: [1, 1, 1, 1, 1], foreign: true },
-        { title: 'Outside period', sequence: 7109, scores: [1, 1, 1, 1, 1], date: '2026-11-06' },
+        { title: 'Visible early', sequence: 8701, scores: [1, 1, 1, 5, 5, 5] },
+        { title: 'Visible later', sequence: 8702, scores: [5, 5, 5, 5, 5] },
+        { title: 'Suppressed sparse', sequence: 8703, scores: [4, 4, 5, 5, 5, 5] },
+        { title: 'Unversioned edit', sequence: 8704, scores: [1, 1, 1, 1, 1], unversioned: true },
+        { title: 'Different anchor', sequence: 8705, scores: [2, 2, 2, 2, 2], anchor: 'Different' },
+        { title: 'Identified separate', sequence: 8706, scores: [2], identified: true },
+        { title: 'Open ignored', sequence: 8707, scores: [5, 5, 5, 5, 5], open: true },
+        { title: 'Foreign ignored', sequence: 8708, scores: [1, 1, 1, 1, 1], foreign: true },
+        { title: 'Outside period', sequence: 8709, scores: [1, 1, 1, 1, 1], date: '2026-11-06' },
     ];
     for (const fixture of fixtures) {
         const { title, sequence, scores, foreign, identified, open, unversioned, date, anchor } = fixture;
@@ -1194,7 +1194,7 @@ it('TEST-F09-I03/I04/I06: pool visible compatible ratings only, by mode and owne
         )
         INSERT INTO "Survey" ("lectureId","ownerId",title,status,mode,"publishedAt","closedAt")
         SELECT id,$5,$2,$6::"SurveyStatus",$7,NOW(),CASE WHEN $6='CLOSED' THEN NOW() ELSE NULL END FROM lecture RETURNING id`,
-        [fixtureId(foreign ? 202 : 201), title, date ?? (sequence === 7101 ? '2026-11-01' : '2026-11-05'), sequence,
+        [fixtureId(foreign ? 202 : 201), title, date ?? (sequence === 8701 ? '2026-11-01' : '2026-11-05'), sequence,
             fixtureId(foreign ? 2 : 1), open ? 'PUBLISHED' : 'CLOSED', identified ? 'IDENTIFIED' : 'ANONYMOUS'])).rows[0].id;
         const questionId = (await pool.query(`INSERT INTO "Question"
             ("surveyId",position,prompt,type,required,"ratingMin","ratingMax","ratingMinLabel","ratingMaxLabel","scaleInterpretation","metricVersion","templateSource")

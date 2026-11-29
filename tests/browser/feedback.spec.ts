@@ -283,3 +283,53 @@ test('TEST-F08-E01: download Closed UTF-8 aggregate CSV with keyboard and handle
   await expect(page.getByRole('alert')).toContainText('Your session ended');
   await expect(button).toHaveCount(0);
 });
+
+test('TEST-F09-E02/E03: keyboard-accessible trends include persisted ratings and handle empty periods', async ({ page, data }, info) => {
+  const lecture = await data.lecture();
+  await signIn(page);
+  await page.getByLabel('Course', { exact: true }).selectOption({ label: lecture.courseCode });
+  await page.getByLabel('Section', { exact: true }).selectOption({ label: lecture.sectionCode });
+  await page.getByLabel('Lecture', { exact: true }).selectOption(lecture.id);
+  await page.getByRole('button', { name: 'Preview Starter Questionnaire', exact: true }).click();
+  await page.getByRole('button', { name: 'Use Starter Questionnaire', exact: true }).click();
+  await expect(page.getByText('Saved revision 1.', { exact: true })).toBeVisible();
+  await confirmAction(page, 'Publish survey');
+  await expect(page.getByRole('button', { name: 'Close survey', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await signIn(page, 'respondent.11@example.test');
+  await openSurvey(page, 'Lecture feedback');
+  await page.getByRole('group', { name: /How clear was the content/ }).getByRole('radio', { name: '4', exact: true }).check();
+  await page.getByRole('group', { name: /How effective were the instructor/ }).getByRole('radio', { name: '5', exact: true }).check();
+  await page.getByRole('button', { name: 'Submit feedback', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Submission received', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Comparable trends', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await signIn(page);
+  await openSurvey(page, 'Lecture feedback');
+  await confirmAction(page, 'Close survey');
+  await expect(page.getByText('CLOSED', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to survey list', exact: true }).click();
+
+  const toggle = page.getByRole('button', { name: 'Comparable trends', exact: true });
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Trends course', { exact: true }).selectOption({ label: lecture.courseCode });
+  await page.getByLabel('Trends section', { exact: true }).selectOption({ label: lecture.sectionCode });
+  await page.getByLabel('Trend date from', { exact: true }).fill('2026-11-10');
+  await page.getByLabel('Trend date to', { exact: true }).fill('2026-11-10');
+  const load = page.getByRole('button', { name: 'Load trends', exact: true });
+  await load.focus();
+  await page.keyboard.press('Enter');
+  const trends = page.getByRole('region', { name: 'Comparable trends', exact: true });
+  await expect(trends).toContainText('Weighted mean 4.00 · 1 answer · 1 lecture');
+  await expect(trends).toContainText('Weighted mean 5.00 · 1 answer · 1 lecture');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await screenshot(page, info, 'f09-compatible-trends');
+
+  await page.getByLabel('Trend date from', { exact: true }).fill('2026-11-11');
+  await load.click();
+  await expect(trends.getByRole('alert')).toContainText('VALIDATION_FAILED');
+  await page.getByLabel('Trend date to', { exact: true }).fill('2026-11-11');
+  await load.click();
+  await expect(trends.getByText('No comparable results match these filters.')).toBeVisible();
+});

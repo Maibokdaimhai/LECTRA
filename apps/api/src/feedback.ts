@@ -2,6 +2,7 @@ import type { Express, Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { lectureFeedbackStarter, starterPreview } from './survey-starter.js';
+import { surveyTrends } from './survey-trends.js';
 import { resultsCsv } from './results-csv.js';
 import { authenticated, role, csrf } from './auth.js';
 import { exact, fail, uuid, HttpError } from './http.js';
@@ -145,7 +146,7 @@ export function setupFeedback(app: Express, pool: Pool) {
     app.use('/api', (req, res, next) => {
         const path = req.path;
         let methods: string[] | undefined;
-        if (/^\/courses$|^\/sections$|^\/sections\/[^/]+\/(lectures|members)$|^\/survey-starters\/[^/]+\/[^/]+$|^\/surveys\/[^/]+\/(results(?:\.csv)?|my-submission)$/.test(path))
+        if (/^\/(courses|sections|trends)$|^\/sections\/[^/]+\/(lectures|members)$|^\/survey-starters\/[^/]+\/[^/]+$|^\/surveys\/[^/]+\/(results(?:\.csv)?|my-submission)$/.test(path))
             methods = ['GET'];
         else if (path === '/surveys')
             methods = ['GET', 'POST'];
@@ -223,6 +224,33 @@ export function setupFeedback(app: Express, pool: Pool) {
             }
             const data = await paginated(db, `${select} WHERE ${conditions.join(' AND ')}`, values, p.limit, p.offset, '"lectureDate" DESC,sequence DESC,s.id');
             return { ...data, items: data.items.map(row => ({ id: row.id, title: row.title, status: row.status, mode: row.mode, ...context(row), ...(!owner ? { participation: { submitted: row.submitted } } : {}) })) };
+        }, true);
+        res.json({ data });
+    });
+    app.get('/api/trends', authenticated, role('OWNER'), async (req, res) => {
+        const filters = query(req, ['courseId', 'sectionId', 'dateFrom', 'dateTo']);
+        const courseId = uuid(filters.get('courseId'));
+        const sectionId = filters.has('sectionId') ? uuid(filters.get('sectionId')) : null;
+        const dateFrom = historyDate(filters.get('dateFrom'));
+        const dateTo = historyDate(filters.get('dateTo'));
+        if (dateFrom && dateTo && dateFrom > dateTo)
+            fail(422, 'VALIDATION_FAILED');
+
+        const data = await transaction(pool, async db => {
+            const ownerId = req.actor!.userId;
+            const owned = (await db.query(`SELECT c.code AS "courseCode",c.title AS "courseTitle",
+                    sec."sectionCode",sec.term
+                FROM "Section" sec JOIN "Course" c ON c.id=sec."courseId"
+                WHERE sec."courseId"=$1 AND sec."ownerId"=$2 AND ($3::uuid IS NULL OR sec.id=$3)
+                LIMIT 1`, [courseId, ownerId, sectionId])).rows[0];
+            if (!owned)
+                fail(404, 'NOT_FOUND');
+            const metrics = await surveyTrends(db, { ownerId, courseId, sectionId, dateFrom, dateTo });
+            return {
+                course: { id: courseId, code: owned.courseCode, title: owned.courseTitle },
+                section: sectionId ? { id: sectionId, code: owned.sectionCode, term: owned.term } : null,
+                dateFrom, dateTo, metrics,
+            };
         }, true);
         res.json({ data });
     });
