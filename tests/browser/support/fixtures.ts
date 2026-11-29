@@ -49,7 +49,7 @@ export class ScenarioData {
       await db.query('BEGIN');
       try {
         const surveys = (await db.query('SELECT id FROM "Survey" WHERE "lectureId"=ANY($1::uuid[])', [this.lectures])).rows.map(r => r.id);
-        for (const table of ['Answer', 'ResponseBundle', 'Participation', 'SurveyEligibility', 'Question'])
+        for (const table of ['TeachingImprovementNote', 'Answer', 'ResponseBundle', 'Participation', 'SurveyEligibility', 'Question'])
           await db.query(`DELETE FROM "${table}" WHERE "surveyId"=ANY($1::uuid[])`, [surveys]);
         await db.query('DELETE FROM "Survey" WHERE id=ANY($1::uuid[])', [surveys]);
         await db.query('DELETE FROM "Lecture" WHERE id=ANY($1::uuid[])', [this.lectures]);

@@ -29,6 +29,11 @@ enum QuestionType {
   SINGLE_CHOICE
 }
 
+enum ImprovementNoteStatus {
+  PLANNED
+  APPLIED
+}
+
 model User {
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   email String @unique @db.VarChar(254)
@@ -109,6 +114,7 @@ model Survey {
   eligibility SurveyEligibility[]
   @@index([status])
   bundles ResponseBundle[]
+  improvementNote TeachingImprovementNote?
 }
 
 model Question {
@@ -185,4 +191,17 @@ model Answer {
   option QuestionOption? @relation(fields: [surveyId, questionId, optionId], references: [surveyId, questionId, id], onDelete: Restrict, onUpdate: Restrict)
   @@id([bundleId, questionId])
   @@index([surveyId, questionId])
+}
+
+
+model TeachingImprovementNote {
+  surveyId String @id @db.Uuid
+  issueSummary String
+  plannedAction String
+  status ImprovementNoteStatus @default(PLANNED)
+  revision Int @default(1)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @db.Timestamptz(3)
+  appliedAt DateTime? @db.Timestamptz(3)
+  survey Survey @relation(fields: [surveyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 }

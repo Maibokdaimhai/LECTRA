@@ -955,6 +955,10 @@ it.each(['RATING', 'SINGLE_CHOICE'] as const)('TEST-F06-I04R/I04C: each %s quest
     if (type === 'RATING') {
         expect(closed.questions[1].mean).toBe('1.00');
         expect(closed.questions[4].mean).toBe('3.00');
+        // F-10 uses the same anonymous release rule as the Closed results view.
+        const notePath = `${path}/note`;
+        expect((await owner.agent.get(notePath).expect(200)).body.data).toBeNull();
+        await mutation(owner, 'post', notePath, { issueSummary: 'Review the example', plannedAction: 'Add another example' }).expect(201);
     } else {
         expect(closed.questions[1]).not.toHaveProperty('mean');
         expect(closed.questions[4]).not.toHaveProperty('mean');
