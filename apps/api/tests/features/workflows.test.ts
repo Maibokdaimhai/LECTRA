@@ -1171,3 +1171,64 @@ it('TEST-F09-I02: reject foreign ownership and invalid history filters without e
         expect((await owner.agent.get(`/api/surveys?${invalid}`).expect(422)).body.error.code).toBe('VALIDATION_FAILED');
     }
 });
+
+it('TEST-F09-I03/I04/I06: pool visible compatible ratings only, by mode and owned course', async () => {
+    const owner = await login();
+    const student = await login('respondent.11@example.test');
+    const path = `/api/trends?courseId=${fixtureId(101)}&dateFrom=2026-11-01&dateTo=2026-11-05`;
+    const fixtures = [
+        { title: 'Visible early', sequence: 7101, scores: [1, 1, 1, 5, 5, 5] },
+        { title: 'Visible later', sequence: 7102, scores: [5, 5, 5, 5, 5] },
+        { title: 'Suppressed sparse', sequence: 7103, scores: [4, 4, 5, 5, 5, 5] },
+        { title: 'Unversioned edit', sequence: 7104, scores: [1, 1, 1, 1, 1], unversioned: true },
+        { title: 'Different anchor', sequence: 7105, scores: [2, 2, 2, 2, 2], anchor: 'Different' },
+        { title: 'Identified separate', sequence: 7106, scores: [2], identified: true },
+        { title: 'Open ignored', sequence: 7107, scores: [5, 5, 5, 5, 5], open: true },
+        { title: 'Foreign ignored', sequence: 7108, scores: [1, 1, 1, 1, 1], foreign: true },
+        { title: 'Outside period', sequence: 7109, scores: [1, 1, 1, 1, 1], date: '2026-11-06' },
+    ];
+    for (const fixture of fixtures) {
+        const { title, sequence, scores, foreign, identified, open, unversioned, date, anchor } = fixture;
+        const surveyId = (await pool.query(`WITH lecture AS (
+            INSERT INTO "Lecture" ("sectionId",title,"lectureDate",sequence) VALUES ($1,$2,$3,$4) RETURNING id
+        )
+        INSERT INTO "Survey" ("lectureId","ownerId",title,status,mode,"publishedAt","closedAt")
+        SELECT id,$5,$2,$6::"SurveyStatus",$7,NOW(),CASE WHEN $6='CLOSED' THEN NOW() ELSE NULL END FROM lecture RETURNING id`,
+        [fixtureId(foreign ? 202 : 201), title, date ?? (sequence === 7101 ? '2026-11-01' : '2026-11-05'), sequence,
+            fixtureId(foreign ? 2 : 1), open ? 'PUBLISHED' : 'CLOSED', identified ? 'IDENTIFIED' : 'ANONYMOUS'])).rows[0].id;
+        const questionId = (await pool.query(`INSERT INTO "Question"
+            ("surveyId",position,prompt,type,required,"ratingMin","ratingMax","ratingMinLabel","ratingMaxLabel","scaleInterpretation","metricVersion","templateSource")
+            VALUES ($1,1,'How clear was the content presented in this lecture?','RATING',true,1,5,$2,'Very clear','Clarity of lecture content only.',$3,'{"key":"lecture-feedback","version":1,"position":1}'::jsonb)
+            RETURNING id`, [surveyId, anchor ?? 'Not clear', unversioned ? null : 'content-clarity@1'])).rows[0].id;
+        if (identified)
+            await pool.query('INSERT INTO "SurveyEligibility" ("surveyId","studentId") VALUES ($1,$2)', [surveyId, fixtureId(11)]);
+        for (const score of scores) {
+            const bundleId = (await pool.query('INSERT INTO "ResponseBundle" ("surveyId","identifiedStudentId") VALUES ($1,$2) RETURNING id',
+                [surveyId, identified ? fixtureId(11) : null])).rows[0].id;
+            await pool.query('INSERT INTO "Answer" ("bundleId","questionId","surveyId","ratingValue") VALUES ($1,$2,$3,$4)',
+                [bundleId, questionId, surveyId, score]);
+        }
+    }
+    const response = await owner.agent.get(path).expect(200).expect('Cache-Control', 'no-store');
+    const groups = response.body.data.metrics;
+    expect(groups).toHaveLength(3);
+    const compatible = groups.find((group: { mode: string; ratingScale: { minLabel: string } }) =>
+        group.mode === 'ANONYMOUS' && group.ratingScale.minLabel === 'Not clear');
+    expect(compatible).toMatchObject({
+        metricVersion: 'content-clarity@1', mean: '3.91', answeredCount: 11, lectureCount: 2,
+        lectures: [
+            { lectureTitle: 'Visible early', mean: '3.00', answeredCount: 6 },
+            { lectureTitle: 'Visible later', mean: '5.00', answeredCount: 5 },
+        ],
+    });
+    expect(groups).toEqual(expect.arrayContaining([
+        expect.objectContaining({ mode: 'IDENTIFIED', mean: '2.00', answeredCount: 1, lectureCount: 1 }),
+        expect.objectContaining({ ratingScale: expect.objectContaining({ minLabel: 'Different' }), lectureCount: 1 }),
+    ]));
+    expect(response.text).not.toMatch(/Suppressed sparse|Unversioned edit|Open ignored|Foreign ignored|Outside period|studentId|bundleId/);
+    await request(app).get(path).expect(401);
+    await student.agent.get(path).expect(403);
+    await owner.agent.get(`${path}&sectionId=${fixtureId(202)}`).expect(404);
+    await owner.agent.get(`${path}&status=CLOSED`).expect(422);
+    await owner.agent.get(`/api/trends?courseId=${fixtureId(101)}&dateFrom=2026-11-30&dateTo=2026-11-01`).expect(422);
+});
