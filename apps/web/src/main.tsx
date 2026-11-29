@@ -486,6 +486,95 @@ function SurveyHistoryFilters({ api, apply }: {
         <button type="submit">Apply filters</button>
     </form>;
 }
+type Trends = {
+    course: { code: string; title: string };
+    section: { code: string; term: string } | null;
+    dateFrom: string | null;
+    dateTo: string | null;
+    metrics: {
+        mode: 'ANONYMOUS' | 'IDENTIFIED';
+        metricVersion: string;
+        prompt: string;
+        ratingScale: Scale;
+        mean: string;
+        answeredCount: number;
+        lectureCount: number;
+        lectures: {
+            questionId: string;
+            surveyId: string;
+            lectureTitle: string;
+            lectureDate: string;
+            sectionCode: string;
+            term: string;
+            mean: string;
+            answeredCount: number;
+        }[];
+    }[];
+};
+
+function SurveyTrends({ api, select }: { api: Api; select: (id: string) => void }) {
+    const [course, setCourse] = useState<Item | null>(null);
+    const [section, setSection] = useState<Item | null>(null);
+    const [data, setData] = useState<Trends | null>(null);
+    const [pending, setPending] = useState(false);
+    const [error, setError] = useState('');
+    async function load(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!course || pending) return;
+        const fields = new FormData(event.currentTarget);
+        const filters = new URLSearchParams({ courseId: course.id });
+        if (section) filters.set('sectionId', section.id);
+        for (const key of ['dateFrom', 'dateTo']) {
+            const value = fields.get(key);
+            if (typeof value === 'string' && value) filters.set(key, value);
+        }
+        setData(null);
+        setError('');
+        setPending(true);
+        try {
+            setData(await api<Trends>(`/api/trends?${filters}`));
+        } catch (error) {
+            setError(reason(error));
+        } finally {
+            setPending(false);
+        }
+    }
+    return <section aria-label="Comparable trends">
+        <form onSubmit={event => void load(event)}>
+            <fieldset>
+                <legend>Comparable trends</legend>
+                <div className="selectors">
+                    <Selector label="Trends course" path="/api/courses" api={api} onSelect={item => { setCourse(item); setSection(null); }}/>
+                    {course && <Selector key={course.id} label="Trends section" path={`/api/sections?courseId=${course.id}`} api={api} onSelect={setSection}/>}
+                    <label>Trend date from<input name="dateFrom" type="date"/></label>
+                    <label>Trend date to<input name="dateTo" type="date"/></label>
+                </div>
+                <button type="submit" disabled={!course || pending}>Load trends</button>
+            </fieldset>
+        </form>
+        <ErrorBox message={error}/>
+        {pending && <p role="status">Loading trends…</p>}
+        {data && <>
+            <h4>{data.course.code} · {data.course.title}</h4>
+            <p>{data.section ? `Section ${data.section.code} · ${data.section.term}` : 'All your sections'} · {data.dateFrom ?? 'Earliest lecture'} to {data.dateTo ?? 'Latest lecture'}</p>
+            {!data.metrics.length && <p role="status">No comparable results match these filters.</p>}
+            {data.metrics.map(metric => <article className="result" key={JSON.stringify([metric.mode, metric.metricVersion, metric.prompt, metric.ratingScale])}>
+                <h4>{metric.prompt}</h4>
+                <p>{metric.mode === 'ANONYMOUS' ? 'Anonymous' : 'Identified'} · {metric.metricVersion} · 1: {metric.ratingScale.minLabel} · 5: {metric.ratingScale.maxLabel}</p>
+                <p>{metric.ratingScale.interpretation}</p>
+                <p>Weighted mean <strong>{metric.mean}</strong> · {metric.answeredCount} {metric.answeredCount === 1 ? 'answer' : 'answers'} · {metric.lectureCount} {metric.lectureCount === 1 ? 'lecture' : 'lectures'}</p>
+                <ul className="survey-list">
+                    {metric.lectures.map(lecture => <li key={lecture.questionId}>
+                        <div><strong>{lecture.lectureTitle}</strong><p>{lecture.lectureDate} · Section {lecture.sectionCode} · {lecture.term}</p>
+                        <p>Mean {lecture.mean} · {lecture.answeredCount} {lecture.answeredCount === 1 ? 'answer' : 'answers'}</p></div>
+                        <button className="secondary" aria-label={`Open survey for ${lecture.lectureTitle}`} onClick={() => select(lecture.surveyId)}>Open survey</button>
+                    </li>)}
+                </ul>
+            </article>)}
+        </>}
+    </section>;
+}
+
 function SurveyList({ api, select, owner }: {
     api: Api;
     select: (id: string) => void;
@@ -495,6 +584,7 @@ function SurveyList({ api, select, owner }: {
     const [filterPanel, setFilterPanel] = useState<'unopened' | 'open' | 'closed'>('unopened');
     const [filterQuery, setFilterQuery] = useState('');
     const [filterForm, setFilterForm] = useState(0);
+    const [showTrends, setShowTrends] = useState(false);
     function apply(filters: URLSearchParams) {
         setError('');
         setOffset(0);
@@ -515,6 +605,8 @@ function SurveyList({ api, select, owner }: {
         <button type="button" className="secondary" aria-expanded={filterPanel === 'open'} onClick={() => setFilterPanel(panel => panel === 'open' ? 'closed' : 'open')}>History filters</button>
         {filterPanel !== 'unopened' && <div hidden={filterPanel !== 'open'}><SurveyHistoryFilters key={filterForm} api={api} apply={apply}/></div>}
         {filterQuery && <button type="button" className="secondary" onClick={() => { apply(new URLSearchParams()); setFilterForm(form => form + 1); }}>Clear history filters</button>}
+        <button type="button" className="secondary" aria-expanded={showTrends} onClick={() => setShowTrends(open => !open)}>Comparable trends</button>
+        {showTrends && <SurveyTrends api={api} select={select}/>}
     </div>}
     <button className="secondary" onClick={() => { setError(''); setRefresh(r => r + 1); }}>Refresh surveys</button>{!data && !error && <p role="status">Loading surveys…</p>}{data && !data.items.length && <p>{filterQuery ? 'No surveys match the filters.' : 'No surveys available.'}</p>}
     <ul className="survey-list">{data?.items.map(s => <li key={s.id}><div><strong>{s.title || 'Untitled draft'}</strong><p>{s.course?.code} · {s.course?.title} · Section {s.section?.sectionCode} · {s.lecture?.title} · {s.lecture?.lectureDate} · {s.mode} · {s.status}{s.participation ? ` · ${s.participation.submitted ? 'Submitted' : 'Not submitted'}` : ''}</p></div><button onClick={() => select(s.id)}>Open survey</button></li>)}</ul>
