@@ -2,10 +2,12 @@ import type { Express, Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { lectureFeedbackStarter, starterPreview } from './survey-starter.js';
+import { surveyTrends } from './survey-trends.js';
+import { createImprovementNote, readImprovementNote, updateImprovementNote } from './improvement-notes.js';
 import { resultsCsv } from './results-csv.js';
 import { authenticated, role, csrf } from './auth.js';
 import { exact, fail, uuid, HttpError } from './http.js';
-import { canReleaseAnonymousQuestion, mean, parseAnswers, parseAnswerEnvelope, parseDefinition, parseDraftCreation, validatePublication } from './feedback-rules.js';
+import { canReleaseAnonymousQuestion, mean, parseAnswers, parseAnswerEnvelope, parseDefinition, parseDraftCreation, parseNote, parseNoteUpdate, validatePublication } from './feedback-rules.js';
 type Row = Record<string, any>;
 const disclosure = 'This survey is identified. Your answers remain linked to your account in storage. The survey owner sees summaries and unlabelled written feedback after closing, without your account identifier. Your written content may still identify you. Small groups can also make summaries identifiable.';
 const anonymousDisclosure = 'This survey is anonymous to the instructor. Your account records eligibility and whether you submitted. Your answers are stored separately, and you can reopen only your submission status. This survey does not collect written feedback. Results are subject to disclosure thresholds. External knowledge, patterns or privileged infrastructure access may still allow inference.';
@@ -145,8 +147,10 @@ export function setupFeedback(app: Express, pool: Pool) {
     app.use('/api', (req, res, next) => {
         const path = req.path;
         let methods: string[] | undefined;
-        if (/^\/courses$|^\/sections$|^\/sections\/[^/]+\/(lectures|members)$|^\/survey-starters\/[^/]+\/[^/]+$|^\/surveys\/[^/]+\/(results(?:\.csv)?|my-submission)$/.test(path))
+        if (/^\/(courses|sections|trends)$|^\/sections\/[^/]+\/(lectures|members)$|^\/survey-starters\/[^/]+\/[^/]+$|^\/surveys\/[^/]+\/(results(?:\.csv)?|my-submission)$/.test(path))
             methods = ['GET'];
+        else if (/^\/surveys\/[^/]+\/note$/.test(path))
+            methods = ['GET', 'POST', 'PATCH'];
         else if (path === '/surveys')
             methods = ['GET', 'POST'];
         else if (/^\/surveys\/[^/]+$/.test(path))
@@ -223,6 +227,33 @@ export function setupFeedback(app: Express, pool: Pool) {
             }
             const data = await paginated(db, `${select} WHERE ${conditions.join(' AND ')}`, values, p.limit, p.offset, '"lectureDate" DESC,sequence DESC,s.id');
             return { ...data, items: data.items.map(row => ({ id: row.id, title: row.title, status: row.status, mode: row.mode, ...context(row), ...(!owner ? { participation: { submitted: row.submitted } } : {}) })) };
+        }, true);
+        res.json({ data });
+    });
+    app.get('/api/trends', authenticated, role('OWNER'), async (req, res) => {
+        const filters = query(req, ['courseId', 'sectionId', 'dateFrom', 'dateTo']);
+        const courseId = uuid(filters.get('courseId'));
+        const sectionId = filters.has('sectionId') ? uuid(filters.get('sectionId')) : null;
+        const dateFrom = historyDate(filters.get('dateFrom'));
+        const dateTo = historyDate(filters.get('dateTo'));
+        if (dateFrom && dateTo && dateFrom > dateTo)
+            fail(422, 'VALIDATION_FAILED');
+
+        const data = await transaction(pool, async db => {
+            const ownerId = req.actor!.userId;
+            const owned = (await db.query(`SELECT c.code AS "courseCode",c.title AS "courseTitle",
+                    sec."sectionCode",sec.term
+                FROM "Section" sec JOIN "Course" c ON c.id=sec."courseId"
+                WHERE sec."courseId"=$1 AND sec."ownerId"=$2 AND ($3::uuid IS NULL OR sec.id=$3)
+                LIMIT 1`, [courseId, ownerId, sectionId])).rows[0];
+            if (!owned)
+                fail(404, 'NOT_FOUND');
+            const metrics = await surveyTrends(db, { ownerId, courseId, sectionId, dateFrom, dateTo });
+            return {
+                course: { id: courseId, code: owned.courseCode, title: owned.courseTitle },
+                section: sectionId ? { id: sectionId, code: owned.sectionCode, term: owned.term } : null,
+                dateFrom, dateTo, metrics,
+            };
         }, true);
         res.json({ data });
     });
@@ -425,18 +456,45 @@ export function setupFeedback(app: Express, pool: Pool) {
     });
     app.get('/api/surveys/:id/results', authenticated, role('OWNER'), async (req, res) => {
         query(req, []);
-        const data = await transaction(pool, db => resultsSnapshot(db, req), true);
+        const data = await transaction(pool, async db => resultsSnapshot(db, await scope(db, req)), true);
         res.json({ data });
     });
     app.get('/api/surveys/:id/results.csv', authenticated, role('OWNER'), async (req, res) => {
         query(req, []);
-        const data = await transaction(pool, db => resultsSnapshot(db, req, true), true);
+        const data = await transaction(pool, async db => resultsSnapshot(db, await scope(db, req), true), true);
         res.type('text/csv').set('Content-Disposition', 'attachment; filename="survey-results.csv"').send(resultsCsv(data));
+    });
+    app.get('/api/surveys/:id/note', authenticated, role('OWNER'), async (req, res) => {
+        query(req, []);
+        const data = await transaction(pool, async db => readImprovementNote(db, await noteScope(db, req)), true);
+        res.json({ data });
+    });
+    app.post('/api/surveys/:id/note', authenticated, csrf, role('OWNER'), async (req, res) => {
+        query(req, []);
+        const note = parseNote(req.body);
+        const data = await transaction(pool, async db => createImprovementNote(db, await noteScope(db, req), note));
+        res.status(201).json({ data });
+    });
+    app.patch('/api/surveys/:id/note', authenticated, csrf, role('OWNER'), async (req, res) => {
+        query(req, []);
+        const note = parseNoteUpdate(req.body);
+        const data = await transaction(pool, async db => updateImprovementNote(db, await noteScope(db, req), note));
+        res.json({ data });
     });
 }
 
-async function resultsSnapshot(db: PoolClient, req: Request, csv = false) {
+async function noteScope(db: PoolClient, req: Request) {
     const row = await scope(db, req);
+    state(row, 'CLOSED');
+    if (row.mode === 'IDENTIFIED')
+        return row.id;
+    const results = await resultsSnapshot(db, row);
+    if (!results.questions?.some(question => 'answeredCount' in question))
+        fail(409, 'RESULTS_NOT_AVAILABLE');
+    return row.id;
+}
+
+async function resultsSnapshot(db: PoolClient, row: Row, csv = false) {
     if (row.status === 'DRAFT' || (csv && row.status !== 'CLOSED'))
         fail(409, 'RESULTS_NOT_AVAILABLE');
     if (row.mode !== 'IDENTIFIED' && row.mode !== 'ANONYMOUS')

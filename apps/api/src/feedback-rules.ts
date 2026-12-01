@@ -3,6 +3,21 @@ import { fail } from './http.js';
 const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
 const wellFormed = (s: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(s);
 const text = (max: number) => z.string().transform(s => s.trim()).refine(s => !s.includes('\0') && wellFormed(s) && [...s].length <= max);
+const noteText = text(2000).refine(value => value.length > 0);
+const noteFields = z.object({ issueSummary: noteText, plannedAction: noteText }).strict();
+const notePatch = noteFields.extend({
+    expectedRevision: z.number().int().min(1).max(2147483647),
+    status: z.enum(['PLANNED', 'APPLIED']).optional(),
+});
+const invalidNote = () => fail(422, 'INVALID_NOTE', 'Enter 1–2,000 characters in each note field and use a valid status.');
+export function parseNote(value: unknown) {
+    const parsed = noteFields.safeParse(value);
+    return parsed.success ? parsed.data : invalidNote();
+}
+export function parseNoteUpdate(value: unknown) {
+    const parsed = notePatch.safeParse(value);
+    return parsed.success ? parsed.data : invalidNote();
+}
 const ratingScale = z.object({ min: z.literal(1), max: z.literal(5), minLabel: text(120), maxLabel: text(120), interpretation: text(500) }).strict();
 const choiceOption = z.object({ id: id.nullable(), label: text(120) }).strict();
 const question = z.object({
@@ -129,9 +144,12 @@ export function parseAnswers(value: unknown, questions: StoredQuestion[]) {
     return answers.sort((a, b) => questions.find(q => q.id === a.questionId)!.position - questions.find(q => q.id === b.questionId)!.position);
 }
 export function mean(scores: number[]) {
-    if (!scores.length)
+    return ratingMean(scores.reduce((sum, score) => sum + score, 0), scores.length);
+}
+export function ratingMean(sum: number, count: number) {
+    if (!count)
         return null;
-    const cents = (BigInt(scores.reduce((a, b) => a + b, 0)) * 100n * 2n + BigInt(scores.length)) / (2n * BigInt(scores.length));
+    const cents = (BigInt(sum) * 200n + BigInt(count)) / (2n * BigInt(count));
     return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
 }
 

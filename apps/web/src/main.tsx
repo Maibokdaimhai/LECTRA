@@ -486,6 +486,95 @@ function SurveyHistoryFilters({ api, apply }: {
         <button type="submit">Apply filters</button>
     </form>;
 }
+type Trends = {
+    course: { code: string; title: string };
+    section: { code: string; term: string } | null;
+    dateFrom: string | null;
+    dateTo: string | null;
+    metrics: {
+        mode: 'ANONYMOUS' | 'IDENTIFIED';
+        metricVersion: string;
+        prompt: string;
+        ratingScale: Scale;
+        mean: string;
+        answeredCount: number;
+        lectureCount: number;
+        lectures: {
+            questionId: string;
+            surveyId: string;
+            lectureTitle: string;
+            lectureDate: string;
+            sectionCode: string;
+            term: string;
+            mean: string;
+            answeredCount: number;
+        }[];
+    }[];
+};
+
+function SurveyTrends({ api, select }: { api: Api; select: (id: string) => void }) {
+    const [course, setCourse] = useState<Item | null>(null);
+    const [section, setSection] = useState<Item | null>(null);
+    const [data, setData] = useState<Trends | null>(null);
+    const [pending, setPending] = useState(false);
+    const [error, setError] = useState('');
+    async function load(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (!course || pending) return;
+        const fields = new FormData(event.currentTarget);
+        const filters = new URLSearchParams({ courseId: course.id });
+        if (section) filters.set('sectionId', section.id);
+        for (const key of ['dateFrom', 'dateTo']) {
+            const value = fields.get(key);
+            if (typeof value === 'string' && value) filters.set(key, value);
+        }
+        setData(null);
+        setError('');
+        setPending(true);
+        try {
+            setData(await api<Trends>(`/api/trends?${filters}`));
+        } catch (error) {
+            setError(reason(error));
+        } finally {
+            setPending(false);
+        }
+    }
+    return <section aria-label="Comparable trends">
+        <form onSubmit={event => void load(event)}>
+            <fieldset>
+                <legend>Comparable trends</legend>
+                <div className="selectors">
+                    <Selector label="Trends course" path="/api/courses" api={api} onSelect={item => { setCourse(item); setSection(null); }}/>
+                    {course && <Selector key={course.id} label="Trends section" path={`/api/sections?courseId=${course.id}`} api={api} onSelect={setSection}/>}
+                    <label>Trend date from<input name="dateFrom" type="date"/></label>
+                    <label>Trend date to<input name="dateTo" type="date"/></label>
+                </div>
+                <button type="submit" disabled={!course || pending}>Load trends</button>
+            </fieldset>
+        </form>
+        <ErrorBox message={error}/>
+        {pending && <p role="status">Loading trends…</p>}
+        {data && <>
+            <h4>{data.course.code} · {data.course.title}</h4>
+            <p>{data.section ? `Section ${data.section.code} · ${data.section.term}` : 'All your sections'} · {data.dateFrom ?? 'Earliest lecture'} to {data.dateTo ?? 'Latest lecture'}</p>
+            {!data.metrics.length && <p role="status">No comparable results match these filters.</p>}
+            {data.metrics.map(metric => <article className="result" key={JSON.stringify([metric.mode, metric.metricVersion, metric.prompt, metric.ratingScale])}>
+                <h4>{metric.prompt}</h4>
+                <p>{metric.mode === 'ANONYMOUS' ? 'Anonymous' : 'Identified'} · {metric.metricVersion} · 1: {metric.ratingScale.minLabel} · 5: {metric.ratingScale.maxLabel}</p>
+                <p>{metric.ratingScale.interpretation}</p>
+                <p>Weighted mean <strong>{metric.mean}</strong> · {metric.answeredCount} {metric.answeredCount === 1 ? 'answer' : 'answers'} · {metric.lectureCount} {metric.lectureCount === 1 ? 'lecture' : 'lectures'}</p>
+                <ul className="survey-list">
+                    {metric.lectures.map(lecture => <li key={lecture.questionId}>
+                        <div><strong>{lecture.lectureTitle}</strong><p>{lecture.lectureDate} · Section {lecture.sectionCode} · {lecture.term}</p>
+                        <p>Mean {lecture.mean} · {lecture.answeredCount} {lecture.answeredCount === 1 ? 'answer' : 'answers'}</p></div>
+                        <button className="secondary" aria-label={`Open survey for ${lecture.lectureTitle}`} onClick={() => select(lecture.surveyId)}>Open survey</button>
+                    </li>)}
+                </ul>
+            </article>)}
+        </>}
+    </section>;
+}
+
 function SurveyList({ api, select, owner }: {
     api: Api;
     select: (id: string) => void;
@@ -495,6 +584,7 @@ function SurveyList({ api, select, owner }: {
     const [filterPanel, setFilterPanel] = useState<'unopened' | 'open' | 'closed'>('unopened');
     const [filterQuery, setFilterQuery] = useState('');
     const [filterForm, setFilterForm] = useState(0);
+    const [showTrends, setShowTrends] = useState(false);
     function apply(filters: URLSearchParams) {
         setError('');
         setOffset(0);
@@ -515,6 +605,8 @@ function SurveyList({ api, select, owner }: {
         <button type="button" className="secondary" aria-expanded={filterPanel === 'open'} onClick={() => setFilterPanel(panel => panel === 'open' ? 'closed' : 'open')}>History filters</button>
         {filterPanel !== 'unopened' && <div hidden={filterPanel !== 'open'}><SurveyHistoryFilters key={filterForm} api={api} apply={apply}/></div>}
         {filterQuery && <button type="button" className="secondary" onClick={() => { apply(new URLSearchParams()); setFilterForm(form => form + 1); }}>Clear history filters</button>}
+        <button type="button" className="secondary" aria-expanded={showTrends} onClick={() => setShowTrends(open => !open)}>Comparable trends</button>
+        {showTrends && <SurveyTrends api={api} select={select}/>}
     </div>}
     <button className="secondary" onClick={() => { setError(''); setRefresh(r => r + 1); }}>Refresh surveys</button>{!data && !error && <p role="status">Loading surveys…</p>}{data && !data.items.length && <p>{filterQuery ? 'No surveys match the filters.' : 'No surveys available.'}</p>}
     <ul className="survey-list">{data?.items.map(s => <li key={s.id}><div><strong>{s.title || 'Untitled draft'}</strong><p>{s.course?.code} · {s.course?.title} · Section {s.section?.sectionCode} · {s.lecture?.title} · {s.lecture?.lectureDate} · {s.mode} · {s.status}{s.participation ? ` · ${s.participation.submitted ? 'Submitted' : 'Not submitted'}` : ''}</p></div><button onClick={() => select(s.id)}>Open survey</button></li>)}</ul>
@@ -531,7 +623,8 @@ function SurveyDetail({ id, api, owner, deleted, navigationBlocked }: {
     const [survey, setSurvey] = useState<Survey | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
     const [needsCheck, setNeedsCheck] = useState(false);
     const [editorBlocked, setEditorBlocked] = useState(false);
-    useEffect(() => { navigationBlocked(editorBlocked || needsCheck || busy); return () => navigationBlocked(false); }, [editorBlocked, needsCheck, busy, navigationBlocked]);
+    const [noteBlocked, setNoteBlocked] = useState(false);
+    useEffect(() => { navigationBlocked(editorBlocked || noteBlocked || needsCheck || busy); return () => navigationBlocked(false); }, [editorBlocked, noteBlocked, needsCheck, busy, navigationBlocked]);
     async function reconcile() {
         if (busy) return;
         setBusy(true); setError('');
@@ -579,7 +672,7 @@ function SurveyDetail({ id, api, owner, deleted, navigationBlocked }: {
         setSurvey(latest);
         return latest;
       }}/>}
-      {owner && <><Questionnaire survey={survey}/><ResultsView key={survey.status} id={id} api={api} anonymous={survey.mode === 'ANONYMOUS'}/>{survey.status === 'PUBLISHED' && <button disabled={busy || needsCheck} onClick={() => void action('close')}>{busy ? 'Closing…' : 'Close survey'}</button>}</>}
+      {owner && <><Questionnaire survey={survey}/><ResultsView key={survey.status} id={id} api={api} anonymous={survey.mode === 'ANONYMOUS'} noteBlocked={setNoteBlocked}/>{survey.status === 'PUBLISHED' && <button disabled={busy || needsCheck} onClick={() => void action('close')}>{busy ? 'Closing…' : 'Close survey'}</button>}</>}
     </>}
     {owner && survey.status === 'DRAFT' && <button className="danger" disabled={busy || needsCheck || editorBlocked} onClick={() => void action('delete')}>Delete draft</button>}
   </>}</section>;
@@ -853,12 +946,102 @@ function ResponseForm({ survey, api, navigationBlocked, refreshSurvey }: {
       <div role="status">{savedStatusChecked && 'No submission was recorded for your account.'}</div>
     </form>;
 }
-function ResultsView({ id, api, anonymous }: {
+type NoteStatus = 'PLANNED' | 'APPLIED';
+type NoteFields = { issueSummary: string; plannedAction: string; status: NoteStatus };
+type ImprovementNote = NoteFields & {
+    revision: number;
+    createdAt: string;
+    updatedAt: string;
+    appliedAt: string | null;
+};
+const blankNote: NoteFields = { issueSummary: '', plannedAction: '', status: 'PLANNED' };
+
+function ImprovementNoteEditor({ id, api, blocked }: { id: string; api: Api; blocked: (value: boolean) => void }) {
+    const [note, setNote] = useState<ImprovementNote | null | undefined>(undefined);
+    const [fields, setFields] = useState(blankNote);
+    const [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [reloadRequired, setReloadRequired] = useState(false);
+    const path = `/api/surveys/${id}/note`;
+    const savedFields = note ?? blankNote;
+    const changed = fields.issueSummary !== savedFields.issueSummary || fields.plannedAction !== savedFields.plannedAction || fields.status !== savedFields.status;
+    useEffect(() => {
+        blocked(changed || busy || reloadRequired);
+        return () => blocked(false);
+    }, [blocked, changed, busy, reloadRequired]);
+
+    function accept(saved: ImprovementNote | null) {
+        setNote(saved);
+        setFields(saved ?? blankNote);
+        setReloadRequired(false);
+    }
+
+    useEffect(() => {
+        let current = true;
+        api<ImprovementNote | null>(path).then(saved => {
+            if (current) accept(saved);
+        }).catch(error => { if (current) setError(reason(error)); });
+        return () => { current = false; };
+    }, [api, path]);
+
+    async function reload() {
+        setBusy(true);
+        setError('');
+        try { accept(await api<ImprovementNote | null>(path)); }
+        catch (error) { setError(reason(error)); }
+        finally { setBusy(false); }
+    }
+
+    async function save(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (busy || reloadRequired || note === undefined || !changed) return;
+        setBusy(true);
+        setError('');
+        const { issueSummary, plannedAction, status } = fields;
+        const text = { issueSummary, plannedAction };
+        try {
+            accept(await api<ImprovementNote>(path, note ? 'PATCH' : 'POST',
+                note ? { ...text, status, expectedRevision: note.revision } : text));
+        } catch (error) {
+            setError(reason(error));
+            setReloadRequired(!(error instanceof ApiError) || error.status === 409 || error.status >= 500);
+        } finally { setBusy(false); }
+    }
+
+    return <section className="result" aria-label="Private improvement note">
+        <h3>Private improvement note</h3>
+        <ErrorBox message={error}/>
+        {note === undefined && !error && <p role="status">Loading private note…</p>}
+        {(reloadRequired || (note === undefined && error)) &&
+            <button className="secondary" disabled={busy} onClick={() => void reload()}>Reload saved note</button>}
+        {note !== undefined && <form onSubmit={event => void save(event)}>
+            <fieldset disabled={busy || reloadRequired}>
+                <legend>Issue and action</legend>
+                <p>Enter 1–2,000 characters in each field.</p>
+                <label>Issue summary<textarea required value={fields.issueSummary}
+                    onChange={event => setFields({ ...fields, issueSummary: event.target.value })}/></label>
+                <label>Planned action<textarea required value={fields.plannedAction}
+                    onChange={event => setFields({ ...fields, plannedAction: event.target.value })}/></label>
+                {note && <label>Note status<select value={fields.status}
+                    onChange={event => setFields({ ...fields, status: event.target.value === 'APPLIED' ? 'APPLIED' : 'PLANNED' })}>
+                    <option value="PLANNED">Planned</option><option value="APPLIED">Applied</option>
+                </select></label>}
+                <button disabled={!changed}>Save private note</button>
+            </fieldset>
+        </form>}
+        {note && <p role="status">Saved revision {note.revision}. Updated {new Date(note.updatedAt).toLocaleString()}.
+            {note.appliedAt && ` Applied ${new Date(note.appliedAt).toLocaleString()}.`}</p>}
+    </section>;
+}
+
+function ResultsView({ id, api, anonymous, noteBlocked }: {
     id: string;
     api: Api;
     anonymous: boolean;
+    noteBlocked: (value: boolean) => void;
 }) {
     const [data, setData] = useState<Results | null>(null), [error, setError] = useState(''), [refresh, setRefresh] = useState(0);
+    const [canOpenNote, setCanOpenNote] = useState(false);
     const [downloadState, setDownloadState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
     async function download() {
         setDownloadState('loading');
@@ -875,9 +1058,11 @@ function ResultsView({ id, api, anonymous }: {
             setDownloadState('failed');
         }
     }
-    useEffect(() => { let active = true; setData(null); api<Results>(`/api/surveys/${id}/results`).then(v => { if (active)
-        setData(v); }).catch(e => { if (active)
-        setError(reason(e)); }); return () => { active = false; }; }, [id, api, refresh]);
+    useEffect(() => { let active = true; setData(null); api<Results>(`/api/surveys/${id}/results`).then(v => { if (active) {
+        setData(v);
+        setCanOpenNote(Boolean(v.questions && (!anonymous || v.questions.some(question => question.answeredCount !== undefined))));
+    } }).catch(e => { if (active)
+        setError(reason(e)); }); return () => { active = false; }; }, [id, api, refresh, anonymous]);
     return <section><h3>Feedback summary</h3><ErrorBox message={error}/><button className="secondary" onClick={() => { setError(''); setRefresh(r => r + 1); }}>Refresh results</button>{data?.questions && <>
         <button className="secondary" disabled={downloadState === 'loading'} onClick={() => void download()}>Download CSV</button>
         <p role="status">{downloadState === 'failed' ? 'CSV download failed. Check your session and try again.'
@@ -886,6 +1071,7 @@ function ResultsView({ id, api, anonymous }: {
       <p>Answered: {q.answeredCount}</p>
       <table><caption>Option distribution for {q.prompt}</caption><thead><tr><th scope="col">Option</th><th scope="col">Responses</th></tr></thead>
         <tbody>{q.distribution?.map(bin => <tr key={bin.optionId}><th scope="row">{bin.label}</th><td>{bin.count}</td></tr>)}</tbody></table>
-    </> : q.comments?.length ? <ul>{q.comments.map((text, index) => <li className="prewrap" key={index}>{text}</li>)}</ul> : <p>No written feedback.</p>}</section>)}</>}</section>;
+    </> : q.comments?.length ? <ul>{q.comments.map((text, index) => <li className="prewrap" key={index}>{text}</li>)}</ul> : <p>No written feedback.</p>}</section>)}</>}
+    {canOpenNote && <ImprovementNoteEditor id={id} api={api} blocked={noteBlocked}/>}</section>;
 }
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

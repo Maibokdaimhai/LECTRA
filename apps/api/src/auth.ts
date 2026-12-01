@@ -107,7 +107,9 @@ export function setupAuth(app: Express, config: AppConfig, now: () => number = D
         if (unsafe) {
             if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '') || (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity'))
                 return next(new HttpError(415, 'UNSUPPORTED_CONTENT'));
-            const limit = req.path.startsWith('/auth/') || !(/responses$/.test(req.path) || req.method === 'PATCH') ? 8192 : 262144;
+            const isNoteMutation = (req.method === 'POST' || req.method === 'PATCH') && /^\/surveys\/[^/]+\/note$/.test(req.path);
+            const standardLimit = req.path.startsWith('/auth/') || !(/responses$/.test(req.path) || req.method === 'PATCH') ? 8192 : 262144;
+            const limit = isNoteMutation ? 65536 : standardLimit;
             return express.raw({ type: () => true, limit, inflate: false })(req, res, next);
         }
         if ((Number(req.headers['content-length']) > 0) || req.headers['transfer-encoding'])

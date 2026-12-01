@@ -39,6 +39,7 @@ it('deploys the actual migration history onto an empty database and deploys agai
     '202611280001_anonymous_survey_mode',
     '202611280002_single_choice',
     '202611280003_draft_tools',
+    '202611290001_improvement_notes',
   ]);
   await command(process.execPath, ['node_modules/prisma/build/index.js', 'migrate', 'deploy'], { env });
   expect((await pool.query('SELECT migration_name, checksum FROM _prisma_migrations ORDER BY migration_name')).rows).toEqual(first.rows);
