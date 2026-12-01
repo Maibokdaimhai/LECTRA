@@ -3,10 +3,11 @@ import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { lectureFeedbackStarter, starterPreview } from './survey-starter.js';
 import { surveyTrends } from './survey-trends.js';
+import { createImprovementNote, readImprovementNote, updateImprovementNote } from './improvement-notes.js';
 import { resultsCsv } from './results-csv.js';
 import { authenticated, role, csrf } from './auth.js';
 import { exact, fail, uuid, HttpError } from './http.js';
-import { canReleaseAnonymousQuestion, mean, parseAnswers, parseAnswerEnvelope, parseDefinition, parseDraftCreation, validatePublication } from './feedback-rules.js';
+import { canReleaseAnonymousQuestion, mean, parseAnswers, parseAnswerEnvelope, parseDefinition, parseDraftCreation, parseNote, parseNoteUpdate, validatePublication } from './feedback-rules.js';
 type Row = Record<string, any>;
 const disclosure = 'This survey is identified. Your answers remain linked to your account in storage. The survey owner sees summaries and unlabelled written feedback after closing, without your account identifier. Your written content may still identify you. Small groups can also make summaries identifiable.';
 const anonymousDisclosure = 'This survey is anonymous to the instructor. Your account records eligibility and whether you submitted. Your answers are stored separately, and you can reopen only your submission status. This survey does not collect written feedback. Results are subject to disclosure thresholds. External knowledge, patterns or privileged infrastructure access may still allow inference.';
@@ -148,6 +149,8 @@ export function setupFeedback(app: Express, pool: Pool) {
         let methods: string[] | undefined;
         if (/^\/(courses|sections|trends)$|^\/sections\/[^/]+\/(lectures|members)$|^\/survey-starters\/[^/]+\/[^/]+$|^\/surveys\/[^/]+\/(results(?:\.csv)?|my-submission)$/.test(path))
             methods = ['GET'];
+        else if (/^\/surveys\/[^/]+\/note$/.test(path))
+            methods = ['GET', 'POST', 'PATCH'];
         else if (path === '/surveys')
             methods = ['GET', 'POST'];
         else if (/^\/surveys\/[^/]+$/.test(path))
@@ -453,18 +456,45 @@ export function setupFeedback(app: Express, pool: Pool) {
     });
     app.get('/api/surveys/:id/results', authenticated, role('OWNER'), async (req, res) => {
         query(req, []);
-        const data = await transaction(pool, db => resultsSnapshot(db, req), true);
+        const data = await transaction(pool, async db => resultsSnapshot(db, await scope(db, req)), true);
         res.json({ data });
     });
     app.get('/api/surveys/:id/results.csv', authenticated, role('OWNER'), async (req, res) => {
         query(req, []);
-        const data = await transaction(pool, db => resultsSnapshot(db, req, true), true);
+        const data = await transaction(pool, async db => resultsSnapshot(db, await scope(db, req), true), true);
         res.type('text/csv').set('Content-Disposition', 'attachment; filename="survey-results.csv"').send(resultsCsv(data));
+    });
+    app.get('/api/surveys/:id/note', authenticated, role('OWNER'), async (req, res) => {
+        query(req, []);
+        const data = await transaction(pool, async db => readImprovementNote(db, await noteScope(db, req)), true);
+        res.json({ data });
+    });
+    app.post('/api/surveys/:id/note', authenticated, csrf, role('OWNER'), async (req, res) => {
+        query(req, []);
+        const note = parseNote(req.body);
+        const data = await transaction(pool, async db => createImprovementNote(db, await noteScope(db, req), note));
+        res.status(201).json({ data });
+    });
+    app.patch('/api/surveys/:id/note', authenticated, csrf, role('OWNER'), async (req, res) => {
+        query(req, []);
+        const note = parseNoteUpdate(req.body);
+        const data = await transaction(pool, async db => updateImprovementNote(db, await noteScope(db, req), note));
+        res.json({ data });
     });
 }
 
-async function resultsSnapshot(db: PoolClient, req: Request, csv = false) {
+async function noteScope(db: PoolClient, req: Request) {
     const row = await scope(db, req);
+    state(row, 'CLOSED');
+    if (row.mode === 'IDENTIFIED')
+        return row.id;
+    const results = await resultsSnapshot(db, row);
+    if (!results.questions?.some(question => 'answeredCount' in question))
+        fail(409, 'RESULTS_NOT_AVAILABLE');
+    return row.id;
+}
+
+async function resultsSnapshot(db: PoolClient, row: Row, csv = false) {
     if (row.status === 'DRAFT' || (csv && row.status !== 'CLOSED'))
         fail(409, 'RESULTS_NOT_AVAILABLE');
     if (row.mode !== 'IDENTIFIED' && row.mode !== 'ANONYMOUS')

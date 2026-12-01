@@ -333,3 +333,38 @@ test('TEST-F09-E02/E03: keyboard-accessible trends include persisted ratings and
   await load.click();
   await expect(trends.getByText('No comparable results match these filters.')).toBeVisible();
 });
+
+test('TEST-F10-E01: owner saves, reopens and applies a private note', async ({ page, data }, info) => {
+  const title = `Private improvement ${info.project.name}`;
+  await signIn(page);
+  const survey = await createSurvey(page, await data.lecture(), title);
+  await expect(page.getByRole('region', { name: 'Private improvement note' })).toHaveCount(0);
+  await confirmAction(page, 'Close survey');
+  const note = page.getByRole('region', { name: 'Private improvement note' });
+  const issue = note.getByRole('textbox', { name: 'Issue summary' });
+  const action = note.getByRole('textbox', { name: 'Planned action' });
+  await issue.fill(' Add a practice example ');
+  await action.fill(' Walk through one transaction ');
+  const save = note.getByRole('button', { name: 'Save private note' });
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect(note.getByRole('status')).toContainText('Saved revision 1');
+  await page.reload();
+  await openSurvey(page, title);
+  await expect(issue).toHaveValue('Add a practice example');
+  await expect(action).toHaveValue('Walk through one transaction');
+  await note.getByRole('combobox', { name: 'Note status' }).selectOption('APPLIED');
+  await save.click();
+  await expect(note.getByRole('status')).toContainText('Saved revision 2');
+  const response = await read(page, `/api/surveys/${survey.id}/note`);
+  expect(response).toMatchObject({ status: 'APPLIED', revision: 2 });
+  expect(response.appliedAt).toBeTruthy();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await screenshot(page, info, 'f10-applied-private-note');
+
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await signIn(page, 'respondent.11@example.test');
+  await openSurvey(page, title);
+  await expect(note).toHaveCount(0);
+  expect((await page.request.get(`/api/surveys/${survey.id}/note`)).status()).toBe(403);
+});

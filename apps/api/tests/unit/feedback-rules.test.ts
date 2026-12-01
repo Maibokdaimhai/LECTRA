@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { mean, parseAnswers, parseDefinition, validatePublication } from '../../src/feedback-rules.js';
+import { mean, parseAnswers, parseDefinition, parseNote, parseNoteUpdate, validatePublication } from '../../src/feedback-rules.js';
 const q = { id: '10000000-0000-4000-8000-000000000001', type: 'TEXT', required: true, position: 1 };
 it('F-04 #76 accepts 1,000 raw code points and reports indexed overflow before normalizing blanks', () => {
   const valid = ' ' + '😀'.repeat(998) + '\n';
@@ -36,4 +36,16 @@ it('F-03: Draft permits empty definitions while publication requires meaningful 
 it('F-05: exact half-up two-decimal means use only actually answered ratings', () => {
   expect(mean([])).toBe(null); expect(mean([1,2,3,4,5,5])).toBe('3.33'); expect(mean([2,4,5])).toBe('3.67');
   expect(mean([1,1,1,1,1,1,1,2])).toBe('1.13'); expect(mean([1,5])).toBe('3.00');
+});
+
+
+it('TEST-F10-U01: trims note text, counts Unicode code points, and requires an exact update shape', () => {
+  const field = '😀'.repeat(2000);
+  expect(parseNote({ issueSummary: '  X ', plannedAction: ' ' + field + ' ' })).toEqual({ issueSummary: 'X', plannedAction: field });
+  for (const value of ['  ', '😀'.repeat(2001), '\u0000', '\ud800'])
+    expect(() => parseNote({ issueSummary: value, plannedAction: 'X' })).toThrow(expect.objectContaining({ code: 'INVALID_NOTE' }));
+  expect(parseNoteUpdate({ issueSummary: 'X', plannedAction: 'Y', status: 'APPLIED', expectedRevision: 1 }))
+    .toEqual({ issueSummary: 'X', plannedAction: 'Y', status: 'APPLIED', expectedRevision: 1 });
+  for (const update of [{ expectedRevision: 0 }, { extra: true, expectedRevision: 1 }, { status: 'DRAFT', expectedRevision: 1 }])
+    expect(() => parseNoteUpdate({ issueSummary: 'X', plannedAction: 'Y', ...update })).toThrow(expect.objectContaining({ code: 'INVALID_NOTE' }));
 });

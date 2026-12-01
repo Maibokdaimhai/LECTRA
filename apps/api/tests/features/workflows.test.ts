@@ -955,6 +955,10 @@ it.each(['RATING', 'SINGLE_CHOICE'] as const)('TEST-F06-I04R/I04C: each %s quest
     if (type === 'RATING') {
         expect(closed.questions[1].mean).toBe('1.00');
         expect(closed.questions[4].mean).toBe('3.00');
+        // F-10 uses the same anonymous release rule as the Closed results view.
+        const notePath = `${path}/note`;
+        expect((await owner.agent.get(notePath).expect(200)).body.data).toBeNull();
+        await mutation(owner, 'post', notePath, { issueSummary: 'Review the example', plannedAction: 'Add another example' }).expect(201);
     } else {
         expect(closed.questions[1]).not.toHaveProperty('mean');
         expect(closed.questions[4]).not.toHaveProperty('mean');
@@ -1231,4 +1235,77 @@ it('TEST-F09-I03/I04/I06: pool visible compatible ratings only, by mode and owne
     await owner.agent.get(`${path}&sectionId=${fixtureId(202)}`).expect(404);
     await owner.agent.get(`${path}&status=CLOSED`).expect(422);
     await owner.agent.get(`/api/trends?courseId=${fixtureId(101)}&dateFrom=2026-11-30&dateTo=2026-11-01`).expect(422);
+});
+
+it('TEST-F10-I01/I02: persist private notes only in eligible owned Closed results', async () => {
+    const owner = await login();
+    const foreign = await login('owner.2@example.test');
+    const respondent = await login('respondent.11@example.test');
+    const { id } = await publishedFixture(owner, 9450);
+    const survey = `/api/surveys/${id}`;
+    const path = `${survey}/note`;
+    const draft = { issueSummary: '  Example improvement  ', plannedAction: '  Add a worked example  ' };
+    await owner.agent.get(path).expect(409);
+    await mutation(owner, 'post', `${survey}/close`, {}).expect(200);
+    const snapshot = (await owner.agent.get(`${survey}/results`).expect(200)).body;
+    expect((await owner.agent.get(path).expect(200)).body.data).toBeNull();
+    await mutation(owner, 'post', path, { issueSummary: draft.issueSummary, plannedImprovement: 'Wrong key' }).expect(422);
+    expect((await owner.agent.get(path).expect(200)).body.data).toBeNull();
+    const created = (await mutation(owner, 'post', path, draft).expect(201)).body.data;
+    expect(created).toMatchObject({
+        issueSummary: 'Example improvement', plannedAction: 'Add a worked example',
+        status: 'PLANNED', revision: 1, appliedAt: null,
+    });
+    expect(created.updatedAt).toBe(created.createdAt);
+    expect((await owner.agent.get(path).expect(200)).body.data).toEqual(created);
+    await request(app).get(path).expect(401);
+    await respondent.agent.get(path).expect(403);
+    await mutation(respondent, 'post', path, draft).expect(403);
+    await foreign.agent.get(path).expect(404);
+    await mutation(foreign, 'patch', path, { ...draft, expectedRevision: 1 }).expect(404);
+    await owner.agent.patch(path).send({ ...draft, expectedRevision: 1 }).expect(403);
+    expect((await owner.agent.get(`${survey}/results`).expect(200)).body).toEqual(snapshot);
+    for (const endpoint of [survey, `${survey}/results.csv`, '/api/surveys', `/api/trends?courseId=${fixtureId(101)}`])
+        expect((await owner.agent.get(endpoint).expect(200)).text).not.toMatch(/Example improvement|Add a worked example/);
+    expect((await respondent.agent.get(survey).expect(200)).text).not.toMatch(/Example improvement|Add a worked example/);
+
+    const anonymous = await integrationDraft(owner);
+    const anonymousPath = `/api/surveys/${anonymous.id}`;
+    await mutation(owner, 'patch', anonymousPath, { ...anonymous.body, mode: 'ANONYMOUS' }).expect(200);
+    await mutation(owner, 'post', `${anonymousPath}/publish`, { expectedRevision: 3 }).expect(200);
+    await mutation(respondent, 'post', `${anonymousPath}/responses`, { answers: [{ questionId: anonymous.questions[0]!.id, value: 4 }] }).expect(201);
+    await mutation(owner, 'post', `${anonymousPath}/close`, {}).expect(200);
+    await owner.agent.get(`${anonymousPath}/note`).expect(409);
+    await mutation(owner, 'post', `${anonymousPath}/note`, draft).expect(409);
+});
+
+it('TEST-F10-I03/I04: enforce code-point limits and atomic note revisions', async () => {
+    const owner = await login();
+    const { id } = await publishedFixture(owner, 9451);
+    const path = `/api/surveys/${id}/note`;
+    await mutation(owner, 'post', `/api/surveys/${id}/close`, {}).expect(200);
+    const body = { issueSummary: '😀'.repeat(2000), plannedAction: '📝'.repeat(2000) };
+    for (const value of ['', '  ', '😀'.repeat(2001), 'invalid\u0000', '\uD800']) {
+        for (const key of ['issueSummary', 'plannedAction'])
+            await mutation(owner, 'post', path, { ...body, [key]: value }).expect(422);
+    }
+    const creates = await Promise.all([mutation(owner, 'post', path, body), mutation(owner, 'post', path, body)]);
+    expect(creates.map(response => response.status).sort()).toEqual([201, 409]);
+    const note = creates.find(response => response.status === 201)!.body.data;
+    expect(note).toMatchObject({ ...body, revision: 1, status: 'PLANNED', appliedAt: null });
+    const patch = { issueSummary: 'A', plannedAction: 'B', expectedRevision: 1 };
+    await mutation(owner, 'patch', path, { ...patch, status: 'INVALID' }).expect(422);
+    const updates = await Promise.all([
+        mutation(owner, 'patch', path, { ...patch, status: 'APPLIED' }),
+        mutation(owner, 'patch', path, { ...patch, status: 'APPLIED' }),
+    ]);
+    expect(updates.map(response => response.status).sort()).toEqual([200, 409]);
+    const applied = updates.find(response => response.status === 200)!.body.data;
+    expect(applied).toMatchObject({ issueSummary: 'A', plannedAction: 'B', status: 'APPLIED', revision: 2, createdAt: note.createdAt });
+    expect(typeof applied.appliedAt).toBe('string');
+    const edited = (await mutation(owner, 'patch', path, { ...patch, expectedRevision: 2 }).expect(200)).body.data;
+    expect(edited).toMatchObject({ status: 'APPLIED', appliedAt: applied.appliedAt, revision: 3 });
+    const reverted = (await mutation(owner, 'patch', path, { ...patch, expectedRevision: 3, status: 'PLANNED' }).expect(200)).body.data;
+    expect(reverted).toMatchObject({ status: 'PLANNED', appliedAt: null, revision: 4 });
+    expect((await owner.agent.get(path).expect(200)).body.data).toEqual(reverted);
 });
